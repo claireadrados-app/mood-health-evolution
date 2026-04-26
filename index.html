@@ -82,7 +82,9 @@ canvas { width:100%; height:280px; background:white; border-radius:10px; }
 
 <div style="height:15px;"></div>
 
-<button onclick="togglePeriod()">🩸 Début / fin règles</button>
+<button onclick="startPeriod(document.getElementById('dateInput').value)">🩸 Début règles</button>
+<button onclick="endPeriod(document.getElementById('dateInput').value)">🩸 Fin règles</button>
+<div id="periodStatus"></div>
 <div id="periodSummary" style="margin-top:8px;font-size:14px;"></div>
 <button onclick="cancelLastPeriod()">↩️ Annuler dernière période</button>
 
@@ -98,12 +100,13 @@ canvas { width:100%; height:280px; background:white; border-radius:10px; }
 <div class="card">
 <h3>Graphique</h3>
 <canvas id="chart"></canvas>
+<div id="legend" class="legend"></div>
 </div>
 
 <div class="card">
 <h3>Historique</h3>
 <div id="history"></div>
-</div>
+<canvas id="chart"></canvas>
 
 </div>
 
@@ -163,14 +166,24 @@ function addRow(){
 /* ---------------- SORT ---------------- */
 
 function getSortedData(){
-  const order={"matin":0,"soir":1};
+  const hour = { matin: 10, soir: 20 };
 
   return [...data].sort((a,b)=>{
-    const da=new Date(a.date).getTime();
-    const db=new Date(b.date).getTime();
-    if(da!==db) return da-db;
-    return (order[a.timeOfDay]??0)-(order[b.timeOfDay]??0);
+    const da = new Date(a.date);
+    da.setHours(hour[a.timeOfDay]);
+
+    const db = new Date(b.date);
+    db.setHours(hour[b.timeOfDay]);
+
+    return da - db;
   });
+}
+
+function getTime(d){
+  const hour = d.timeOfDay === "soir" ? 18 : 8;
+  const dt = new Date(d.date);
+  dt.setHours(hour);
+  return dt.getTime();
 }
 
 /* ---------------- FORM ---------------- */
@@ -217,7 +230,7 @@ function saveEntry(){
     entry[r]=current[r]??0;
   });
 
-  entry.avg=rows.reduce((a,r)=>a+(current[r]||0),0)/rows.length;
+entry.avg = rows.reduce((a,r)=>a + Number(current[r] ?? 0), 0) / rows.length;
 
   const index=data.findIndex(d=>d.date===date && d.timeOfDay===timeOfDay);
 
@@ -235,34 +248,72 @@ function saveEntry(){
 
 /* ---------------- PERIODS ---------------- */
 
-function togglePeriod(){
-  const date=document.getElementById("dateInput").value;
+function startPeriod(date){
   if(!date) return;
 
-  if(!periodStart){
-    periodStart=date;
-  } else {
-    periods.push({start:periodStart,end:date});
-    periodStart=null;
-    localStorage.setItem("periods",JSON.stringify(periods));
-    renderAll();
-  }
-}
+  periods.push({
+    start: date,
+    end: null
+  });
 
-function cancelLastPeriod(){
-  periods.pop();
-  localStorage.setItem("periods",JSON.stringify(periods));
+  localStorage.setItem("periods", JSON.stringify(periods));
   renderAll();
 }
 
+function endPeriod(date){
+  if(!date) return;
+
+  const last = periods[periods.length - 1];
+  if(!last || last.end !== null) return;
+
+  last.end = date;
+
+  localStorage.setItem("periods", JSON.stringify(periods));
+  renderAll();
+}
+
+function cancelLastPeriod(){
+  const last = periods[periods.length - 1];
+  if(!last) return;
+
+  const ok = confirm(
+    "Supprimer la dernière période de règles du " +
+    last.start +
+    (last.end ? " au " + last.end : " (en cours)") +
+    " ?"
+  );
+
+  if(!ok) return;
+
+  periods.pop();
+  localStorage.setItem("periods", JSON.stringify(periods));
+  renderAll();
+}
+
+function renderPeriodStatus(){
+  const el = document.getElementById("periodStatus");
+  if(!el) return;
+
+  el.innerText = periodStart
+    ? "🩸 période en cours depuis " + periodStart
+    : "";
+}
+
 function renderPeriodSummary(){
-  const el=document.getElementById("periodSummary");
+  const el = document.getElementById("periodSummary");
+  if(!el) return;
+
   if(!periods.length){
-    el.innerText="Aucune période enregistrée";
+    el.innerText = "Aucune période enregistrée";
     return;
   }
 
-  el.innerHTML=periods.map(p=>"🩸 du "+p.start+" au "+p.end).join("<br>");
+  el.innerHTML = periods.map(p=>{
+    if(!p.end){
+      return "🩸 période en cours, du " + p.start + " au ...";
+    }
+    return "🩸 du " + p.start + " au " + p.end;
+  }).join("<br>");
 }
 
 /* ---------------- GRAPH (MODIFIÉ UNIQUEMENT ICI) ---------------- */
@@ -313,16 +364,29 @@ function drawChart(){
      ZONES RÈGLES (JAUNE)
      ========================= */
 
-  periods.forEach(p=>{
-    const start = new Date(p.start).getTime();
-    const end = new Date(p.end).getTime();
+periods.forEach(p=>{
+  const start = new Date(p.start + "T00:00:00").getTime();
+const end = p.end
+  ? new Date(p.end + "T23:59:59").getTime()
+  : Date.now();
 
-    const x1 = xPos(start);
-    const x2 = xPos(end);
+  const minT = getTime(sorted[0]);
+  const maxT = getTime(sorted[sorted.length - 1]);
+  const span = maxT - minT || 1;
 
+  // 🔥 projection DIRECTE sur l’axe
+  const x1 = (start - minT) / span * w;
+  const x2 = (end - minT) / span * w;
+
+  // sécurité (hors cadre)
+  const left = Math.max(0, x1);
+  const right = Math.min(w, x2);
+
+  if(right > left){
     ctx.fillStyle = "rgba(255, 240, 150, 0.4)";
-    ctx.fillRect(x1, 0, x2 - x1, h);
-  });
+    ctx.fillRect(left, 0, right - left, h);
+  }
+});
 
   /* =========================
      COURBES
@@ -401,6 +465,39 @@ function drawChart(){
   });
 }
 
+function renderLegend(){
+  const el = document.getElementById("legend");
+  el.innerHTML = "";
+
+  rows.forEach((r,i)=>{
+    const item = document.createElement("div");
+    item.className = "legend-item";
+
+    const color = document.createElement("div");
+    color.className = "color-box";
+    color.style.background = lineColors[i % lineColors.length];
+
+    const label = document.createElement("span");
+    label.innerText = r;
+
+    // grisé si caché
+    if(!visible[r]){
+      label.style.opacity = "0.4";
+      color.style.opacity = "0.4";
+    }
+
+    // clic = toggle
+    item.onclick = ()=>{
+      visible[r] = !visible[r];
+      renderAll();
+    };
+
+    item.appendChild(color);
+    item.appendChild(label);
+    el.appendChild(item);
+  });
+}
+
 /* ---------------- HISTORY ---------------- */
 
 function renderHistory(){
@@ -410,9 +507,44 @@ function renderHistory(){
   getSortedData().slice().reverse().forEach(d=>{
     const div=document.createElement("div");
     div.className="day";
-    div.innerHTML=`${d.date} (${d.timeOfDay}) | moy: ${Math.round(d.avg)}`;
+
+    div.innerHTML =
+      `${d.date} (${d.timeOfDay}) | moy: ${Math.round(d.avg * 10) / 10}` +
+      ` <button onclick="deleteDay('${d.date}')">🗑</button>`;
+
+    div.onclick = () => loadEntry(d);
+
     el.appendChild(div);
   });
+}
+
+function loadEntry(d){
+  document.getElementById("dateInput").value = d.date;
+
+  setTime(d.timeOfDay);
+
+  current = {};
+  rows.forEach(r=>{
+    current[r] = d[r] ?? 0;
+  });
+
+  document.getElementById("comment").value = d.comment || "";
+
+  renderForm();
+}
+
+
+
+function deleteDay(date){
+  const ok = confirm("Supprimer toute la journée " + date + " ?");
+
+  if(!ok) return;
+
+  data = data.filter(d => d.date !== date);
+
+  localStorage.setItem("data", JSON.stringify(data));
+
+  renderAll();
 }
 
 /* ---------------- GLOBAL ---------------- */
@@ -420,7 +552,9 @@ function renderHistory(){
 function renderAll(){
   renderForm();
   drawChart();
+renderLegend();
   renderHistory();
+renderPeriodStatus();
   renderPeriodSummary();
 }
 
